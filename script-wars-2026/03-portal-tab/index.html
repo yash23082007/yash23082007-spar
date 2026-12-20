@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>PortalTab — Cross-Window Physics Handoff</title>
+<style>
+:root{--hi:#39ff88;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b0d12;color:#e6e9f0;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+canvas{display:block;width:100vw;height:100vh;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#hud{position:fixed;left:50%;top:12px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;background:#161a22dd;border:1px solid #2a3040;border-radius:10px;padding:8px 14px;text-align:center;max-width:94vw}
+#hud button{font:inherit;color:inherit;background:#1f2533;border:1px solid #2a3040;border-radius:8px;padding:5px 12px;cursor:pointer}
+#hud button:hover{border-color:var(--hi)}
+#hud button:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+#hud small{color:#8a93a6}
+.edge{position:fixed;top:0;bottom:0;width:110px;pointer-events:none;opacity:0;transition:opacity .35s}
+.edge.on{opacity:1}
+.edge.left{left:0;background:linear-gradient(90deg,rgba(57,255,136,.5),transparent)}
+.edge.right{right:0;background:linear-gradient(270deg,rgba(57,255,136,.5),transparent)}
+.edge::after{content:"";position:absolute;top:0;bottom:0;width:3px;background:var(--hi);box-shadow:0 0 18px 4px var(--hi)}
+.edge.left::after{left:0}.edge.right::after{right:0}
+@media (prefers-reduced-motion:reduce){.edge{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Physics sandbox: drag and flick the ball"></canvas>
+<div class="edge left" id="eL"></div><div class="edge right" id="eR"></div>
+<div id="hud">
+  <div><b>PortalTab</b> · window <span id="wid"></span></div>
+  <div id="st" role="status" aria-live="polite">searching for peer window…</div>
+  <button id="spawn" type="button">Reset / Spawn Ball</button>
+  <small>Open this URL in a 2nd window and snap it beside this one. Drag &amp; flick the ball.</small>
+</div>
+<script>
+'use strict';
+const uuid=()=>crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36);
+const ID=uuid(),ch=new BroadcastChannel('portaltab-sync');
+const R=18,GAP=90,TTL=1500,MAX_V=3200;
+const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d');
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const peers=new Map(),seen=new Set();
+let W=innerWidth,H=innerHeight,ball=null,ghost=null,aim=null,raf=0,alive=true,last=performance.now(),timer=0;
+$('wid').textContent=ID.slice(0,4).toUpperCase();
+
+/* ---- geometry: local viewport -> shared desktop coordinates ---- */
+function bounds(){
+  const side=(outerWidth-innerWidth)/2,top=outerHeight-innerHeight-side; // top chrome = total chrome minus bottom border
+  return{x:screenX+side,y:screenY+top,w:innerWidth,h:innerHeight};
+}
+function resize(){const d=devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);announce()}
+
+/* ---- messaging ---- */
+const post=m=>{try{ch.postMessage({...m,from:ID})}catch{}};
+const announce=hello=>post({type:'presence',hello:!!hello,b:bounds()});
+ch.onmessage=({data:m})=>{
+  if(!m||m.from===ID)return;
+  if(m.type==='presence'&&m.b){peers.set(m.from,{b:m.b,seen:performance.now()});if(m.hello)announce()}
+  else if(m.type==='bye')peers.delete(m.from);
+  else if(m.type==='reset'){ball=null;ghost=null}
+  else if(m.type==='handoff'&&m.to===ID)receive(m);
+  hud();
+};
+function neighbour(dir,me=bounds()){
+  for(const[id,p]of peers){
+    const gap=dir==='right'?p.b.x-(me.x+me.w):me.x-(p.b.x+p.b.w);
+    const overlap=Math.min(me.y+me.h,p.b.y+p.b.h)-Math.max(me.y,p.b.y);
+    if(Math.abs(gap)<=GAP&&overlap>0)return{id,b:p.b};
+  }
+  return null;
+}
+
+/* ---- ball lifecycle ---- */
+function spawn(){post({type:'reset'});ghost=null;ball={x:W/2,y:H/2,vx:(Math.random()<.5?-1:1)*420,vy:(Math.random()-.5)*300}}
+function handoff(n,dir,gy){
+  post({type:'handoff',hid:uuid(),to:n.id,dir,gy,vx:ball.vx,vy:ball.vy}); // gy = GLOBAL y of the ball centre
+  ghost={x:ball.x,y:ball.y,vx:ball.vx,vy:ball.vy};                         // visual only, no physics, never re-sent
+  ball=null;                                                                // ownership released this very frame
+}
+function receive(m){
+  if(seen.has(m.hid))return;seen.add(m.hid);if(seen.size>40)seen.delete(seen.values().next().value);
+  const me=bounds();
+  ball={x:m.dir==='right'?0:W,y:clamp(m.gy-me.y,R,H-R),vx:m.vx,vy:m.vy}; // global y -> my local y (handles windows at different heights)
+  ghost=null;aim=null;
+}
+
+/* ---- physics ---- */
+function step(dt){
+  ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
+  if(ball.y<R){ball.y=R;ball.vy=Math.abs(ball.vy)}else if(ball.y>H-R){ball.y=H-R;ball.vy=-Math.abs(ball.vy)}
+  const me=bounds(),dir=ball.vx>0?'right':'left',n=neighbour(dir,me),gy=me.y+ball.y;
+  const portal=n&&gy>=n.b.y&&gy<=n.b.y+n.b.h;
+  if(portal){if(dir==='right'?ball.x>=W:ball.x<=0)handoff(n,dir,gy)}
+  else if(dir==='right'&&ball.x>W-R){ball.x=W-R;ball.vx=-Math.abs(ball.vx)}
+  else if(dir==='left'&&ball.x<R){ball.x=R;ball.vx=Math.abs(ball.vx)}
+}
+
+/* ---- click & flick ---- */
+cv.addEventListener('pointerdown',e=>{
+  if(!ball||Math.hypot(e.clientX-ball.x,e.clientY-ball.y)>R*3)return;
+  cv.setPointerCapture(e.pointerId);aim={s:[{x:e.clientX,y:e.clientY,t:e.timeStamp}]};ball.vx=ball.vy=0;
+});
+cv.addEventListener('pointermove',e=>{
+  if(!aim||!ball)return;
+  aim.s.push({x:e.clientX,y:e.clientY,t:e.timeStamp});
+  while(aim.s.length>2&&e.timeStamp-aim.s[0].t>100)aim.s.shift();
+  ball.x=clamp(e.clientX,R,W-R);ball.y=clamp(e.clientY,R,H-R);
+});
+const release=()=>{
+  if(!aim)return;
+  if(ball){const a=aim.s[0],b=aim.s[aim.s.length-1],dt=Math.max(b.t-a.t,16)/1000;
+    ball.vx=clamp((b.x-a.x)/dt,-MAX_V,MAX_V);ball.vy=clamp((b.y-a.y)/dt,-MAX_V,MAX_V)}
+  aim=null;
+};
+cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',release);
+$('spawn').addEventListener('click',spawn);
+
+/* ---- render loop (delta time) ---- */
+function drawBall(b){
+  const g=ctx.createRadialGradient(b.x-R/3,b.y-R/3,2,b.x,b.y,R);g.addColorStop(0,'#fff');g.addColorStop(1,'#39ff88');
+  ctx.shadowColor='#39ff88';ctx.shadowBlur=18;ctx.fillStyle=g;ctx.beginPath();ctx.arc(b.x,b.y,R,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+}
+function frame(now){
+  if(!alive)return;
+  const dt=Math.min((now-last)/1000,.05);last=now;
+  if(ball&&!aim)step(dt);
+  if(ghost){ghost.x+=ghost.vx*dt;ghost.y+=ghost.vy*dt;if(ghost.x-R>W||ghost.x+R<0)ghost=null}
+  ctx.fillStyle='#0b0d12';ctx.fillRect(0,0,W,H);
+  if(ball)drawBall(ball);
+  if(ghost)drawBall(ghost);
+  raf=requestAnimationFrame(frame);
+}
+
+/* ---- HUD + heartbeat ---- */
+function hud(){
+  const me=bounds(),l=!!neighbour('left',me),r=!!neighbour('right',me);
+  $('eL').classList.toggle('on',l);$('eR').classList.toggle('on',r);
+  $('st').textContent=peers.size
+    ?`🟢 ${peers.size} peer connected · portal: ${l?'◀ left ':''}${r?'right ▶':''}${l||r?'':'none (windows not side by side)'} · ball ${ball?'here':'in other window'}`
+    :'🔴 searching for peer window…';
+}
+function heartbeat(){
+  const now=performance.now();let dropped=false;
+  for(const[id,p]of peers)if(now-p.seen>TTL){peers.delete(id);dropped=true} // silent peer (closed/crashed) -> edge turns solid
+  announce();
+  if(dropped&&!ball&&!peers.size)spawn();
+  hud();
+}
+
+/* ---- lifecycle ---- */
+function teardown(){
+  if(!alive)return;alive=false;cancelAnimationFrame(raf);clearInterval(timer);
+  post({type:'bye'});ch.close();
+}
+addEventListener('beforeunload',teardown);addEventListener('pagehide',teardown);
+addEventListener('resize',resize);
+resize();announce(true);
+timer=setInterval(heartbeat,250);
+setTimeout(()=>{if(alive&&!peers.size&&!ball)spawn();hud()},600); // first window owns the ball; later windows wait for a handoff
+raf=requestAnimationFrame(frame);
+</script>
+</body>
+</html>

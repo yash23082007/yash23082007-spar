@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>GateCraft — Digital Logic Simulator</title>
+<link rel="stylesheet" href="base.css">
+<style>
+main{max-width:1060px}
+#board{display:block;width:100%;aspect-ratio:1000/600;background:#0b0d12;border:1px solid var(--line);border-radius:10px;touch-action:none;user-select:none;-webkit-user-select:none}
+#board.armed{cursor:crosshair}
+.body{fill:#1b2130;stroke:#3a4358;stroke-width:2}
+.gate{cursor:grab}
+.gate.sel .body{stroke:var(--acc);stroke-width:3}
+.gate text{fill:var(--fg);font:600 12px ui-monospace,Menlo,Consolas,monospace;text-anchor:middle;pointer-events:none}
+.gate text.big{font-size:17px}
+.pin{fill:#252c3d;stroke:#6b7690;stroke-width:2;cursor:pointer}
+.pin:hover{stroke:#fff}
+.pin.v1{fill:var(--hi);stroke:#c8ffe0}
+.wire{fill:none;stroke:#4a5470;stroke-width:3;pointer-events:none}
+.wire.v1{stroke:var(--hi);filter:drop-shadow(0 0 4px var(--hi))}
+.wire.pending{stroke:var(--warn);stroke-dasharray:6 5}
+.hit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer}
+.led{fill:#34202b;stroke:#ff6b81;stroke-width:2}
+.led.v1{fill:#ff3d5a;filter:drop-shadow(0 0 8px #ff3d5a)}
+.sw{fill:#2a3040;stroke:#6b7690;stroke-width:1.5}.sw.v1{fill:var(--hi)}
+.knob{fill:#fff}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar + .bar{margin-top:10px}
+.sep{width:1px;height:24px;background:var(--line)}
+output#msg{display:block;margin-top:10px;min-height:1.5em}
+</style>
+</head>
+<body>
+<header><h1>🔌 GateCraft</h1><p class="muted">Place gates, wire output → input, and watch signals tick — feedback loops included.</p></header>
+<main>
+<section aria-label="Toolbar">
+  <div class="bar" role="toolbar" aria-label="Components">
+    <span class="muted">Add:</span>
+    <button type="button" data-add="INPUT" aria-pressed="false">Toggle Input</button>
+    <button type="button" data-add="CLOCK" aria-pressed="false">Clock</button>
+    <button type="button" data-add="AND" aria-pressed="false">AND</button>
+    <button type="button" data-add="OR" aria-pressed="false">OR</button>
+    <button type="button" data-add="NOT" aria-pressed="false">NOT</button>
+    <button type="button" data-add="XOR" aria-pressed="false">XOR</button>
+    <button type="button" data-add="NAND" aria-pressed="false">NAND</button>
+    <button type="button" data-add="NOR" aria-pressed="false">NOR</button>
+    <button type="button" data-add="LED" aria-pressed="false">LED Output</button>
+    <span class="sep"></span>
+    <button type="button" id="delSel">Delete selected</button>
+  </div>
+  <div class="bar" role="toolbar" aria-label="Simulation">
+    <button type="button" id="play">▶ Play</button>
+    <button type="button" id="stepBtn">⏭ Step</button>
+    <label for="speed">Speed <output id="speedOut" for="speed">4 ticks/s</output></label>
+    <input id="speed" type="range" min="1" max="20" value="4">
+    <span class="muted">Tick <b id="tick">0</b></span>
+    <button type="button" id="resetSig">Reset signals</button>
+  </div>
+  <div class="bar" role="toolbar" aria-label="Circuit files and presets">
+    <span class="muted">Presets:</span>
+    <button type="button" data-preset="SR-Latch">SR-Latch</button>
+    <button type="button" data-preset="Half Adder">Half Adder</button>
+    <button type="button" data-preset="Oscillator">Oscillator</button>
+    <span class="sep"></span>
+    <button type="button" id="exportBtn">⬇ Export JSON</button>
+    <button type="button" id="importBtn">⬆ Import JSON</button>
+    <input id="file" type="file" accept="application/json,.json" hidden>
+    <button type="button" id="clearBtn">Clear board</button>
+  </div>
+  <output id="msg" class="muted" role="status" aria-live="polite"></output>
+</section>
+<svg id="board" viewBox="0 0 1000 600" role="application" aria-label="Circuit board">
+  <defs><pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#252c3d"/></pattern></defs>
+  <rect width="1000" height="600" fill="url(#dots)"/>
+  <g id="wires"></g><g id="gates"></g>
+</svg>
+<p class="muted">Click an output pin (right side), then an input pin (left side) to wire. Click a wire to delete it. Click a gate to select it (Delete key removes it), drag to move, right-click to delete. Click a Toggle Input to flip it.</p>
+</main>
+<script>
+'use strict';
+const CELL=20,GW=50,GH=30,GATE_W=80,GATE_H=60,KEY='gatecraft.v1';
+const $=id=>document.getElementById(id),snap=v=>Math.round(v/CELL)*CELL,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const DEFS={
+  AND:{in:2,fn:(a,b)=>a&b},OR:{in:2,fn:(a,b)=>a|b},XOR:{in:2,fn:(a,b)=>a^b},
+  NAND:{in:2,fn:(a,b)=>1-(a&b)},NOR:{in:2,fn:(a,b)=>1-(a|b)},NOT:{in:1,fn:a=>1-a},
+  INPUT:{in:0},CLOCK:{in:0},LED:{in:1,fn:a=>a}
+};
+let gates=[],wires=[],byId=new Map(),inWire=new Map(),nextId=1,tick=0;
+let selected=null,armed=null,wiring=null,mouse={x:0,y:0},drag=null,playing=false,timer=0,speed=4;
+const svg=$('board'),wiresG=$('wires'),gatesG=$('gates');
+const nid=()=>nextId++;
+const say=t=>{$('msg').textContent=t};
+const inY=(g,k)=>DEFS[g.type].in===1?30:20+20*k;
+const inPos=(g,k)=>({x:g.x,y:g.y+inY(g,k)}),outPos=g=>({x:g.x+GATE_W,y:g.y+30});
+const hasOut=g=>g.type!=='LED';
+function reindex(){byId=new Map(gates.map(g=>[g.id,g]));inWire=new Map(wires.map(w=>[w.to+':'+w.pin,w]))}
+const inVal=(g,k)=>{const w=inWire.get(g.id+':'+k);return w?byId.get(w.from).out:0};
+
+/* ---------- simulation: double-buffered, iterative, no recursion ---------- */
+function evalGate(g){
+  if(g.type==='INPUT')return g.on;
+  if(g.type==='CLOCK')return (tick>>1)&1;
+  const d=DEFS[g.type];
+  return d.in===1?d.fn(inVal(g,0)):d.fn(inVal(g,0),inVal(g,1)); // reads only the PREVIOUS tick's outputs
+}
+function stepSimulation(){
+  const next=new Map();                                           // buffer B (new values)
+  for(const g of gates)next.set(g.id,evalGate(g));                // pass 1: compute everything from buffer A (g.out)
+  for(const[id,v]of next)byId.get(id).out=v;                      // pass 2: commit all at once
+  tick++;
+}
+function tickOnce(){stepSimulation();save();render()}
+function setPlaying(p){playing=p;clearInterval(timer);if(p)timer=setInterval(tickOnce,1000/speed);$('play').textContent=p?'⏸ Pause':'▶ Play'}
+
+/* ---------- graph editing ---------- */
+function place(type,pt){
+  const g={id:nid(),type,x:clamp(snap(pt.x-GATE_W/2),0,GW*CELL-GATE_W),y:clamp(snap(pt.y-GATE_H/2),0,GH*CELL-GATE_H),on:0,out:0};
+  gates.push(g);reindex();selected=g.id;save();render();say(`Placed ${type}. Click again to place more, Esc to stop.`);
+}
+function connect(from,to,pin){
+  wires=wires.filter(w=>!(w.to===to&&w.pin===pin));              // an input pin takes exactly one wire
+  wires.push({id:nid(),from,to,pin});wiring=null;reindex();save();render();say('Wire connected.');
+}
+function removeWire(id){wires=wires.filter(w=>w.id!==id);reindex();save();render();say('Wire deleted.')}
+function removeGate(id){
+  const n=wires.filter(w=>w.from===id||w.to===id).length;
+  gates=gates.filter(g=>g.id!==id);
+  wires=wires.filter(w=>w.from!==id&&w.to!==id);                 // no dangling wires
+  if(selected===id)selected=null;
+  if(wiring&&wiring.from===id)wiring=null;
+  if(drag&&drag.id===id)drag=null;
+  reindex();save();render();say(`Gate deleted with ${n} attached wire${n===1?'':'s'}.`);
+}
+
+/* ---------- rendering (SVG strings; every value is numeric or a fixed type name) ---------- */
+const bez=(a,b)=>{const d=Math.max(40,Math.abs(b.x-a.x)/2);return `M${a.x} ${a.y}C${a.x+d} ${a.y} ${b.x-d} ${b.y} ${b.x} ${b.y}`};
+function gateSvg(g){
+  const d=DEFS[g.type];
+  let s=`<g class="gate${g.id===selected?' sel':''}" data-gate="${g.id}" transform="translate(${g.x} ${g.y})"><rect class="body" width="${GATE_W}" height="${GATE_H}" rx="8"/>`;
+  if(g.type==='LED')s+=`<circle class="led v${g.out}" cx="40" cy="28" r="14"/><text x="40" y="54">LED</text>`;
+  else if(g.type==='INPUT')s+=`<rect class="sw v${g.on}" x="22" y="12" width="36" height="22" rx="11"/><circle class="knob" cx="${g.on?47:33}" cy="23" r="8"/><text x="40" y="52">IN = ${g.on}</text>`;
+  else if(g.type==='CLOCK')s+=`<text class="big" x="40" y="32">CLK</text><text x="40" y="52">${g.out}</text>`;
+  else s+=`<text class="big" x="40" y="36">${g.type}</text>`;
+  for(let k=0;k<d.in;k++)s+=`<circle class="pin v${inVal(g,k)}" data-pin-in="${g.id}:${k}" cx="0" cy="${inY(g,k)}" r="6"/>`;
+  if(hasOut(g))s+=`<circle class="pin v${g.out}" data-pin-out="${g.id}" cx="${GATE_W}" cy="30" r="6"/>`;
+  return s+'</g>';
+}
+function render(){
+  wiresG.innerHTML=wires.map(w=>{
+    const a=byId.get(w.from),p=bez(outPos(a),inPos(byId.get(w.to),w.pin));
+    return `<g data-wire="${w.id}"><path class="hit" d="${p}"/><path class="wire v${a.out}" d="${p}"/></g>`;
+  }).join('')+(wiring?`<path class="wire pending" d="${bez(outPos(byId.get(wiring.from)),mouse)}"/>`:'');
+  gatesG.innerHTML=gates.map(gateSvg).join('');
+  $('tick').textContent=tick;
+  svg.classList.toggle('armed',!!armed);
+  document.querySelectorAll('[data-add]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.add===armed)));
+}
+
+/* ---------- pointer interaction (delegated on the SVG) ---------- */
+function toBoard(e){const r=svg.getBoundingClientRect();return{x:(e.clientX-r.left)*GW*CELL/r.width,y:(e.clientY-r.top)*GH*CELL/r.height}}
+svg.addEventListener('pointerdown',e=>{
+  if(e.button!==0)return;
+  const t=e.target,pt=toBoard(e);
+  const out=t.closest('[data-pin-out]'),inp=t.closest('[data-pin-in]'),ge=t.closest('[data-gate]'),we=t.closest('[data-wire]');
+  if(out){armed=null;wiring={from:+out.dataset.pinOut};mouse=pt;say('Now click an input pin to finish the wire (Esc cancels).');render();return}
+  if(inp){if(wiring){const[to,pin]=inp.dataset.pinIn.split(':').map(Number);connect(wiring.from,to,pin)}return}
+  if(we){removeWire(+we.dataset.wire);return}
+  if(ge){const g=byId.get(+ge.dataset.gate);wiring=null;selected=g.id;drag={id:g.id,dx:pt.x-g.x,dy:pt.y-g.y,sx:pt.x,sy:pt.y,moved:false};render();return}
+  if(armed){place(armed,pt);return}
+  wiring=null;selected=null;render();
+});
+addEventListener('pointermove',e=>{
+  if(drag){
+    const pt=toBoard(e),g=byId.get(drag.id);if(!g){drag=null;return}
+    if(Math.hypot(pt.x-drag.sx,pt.y-drag.sy)>3)drag.moved=true;
+    if(drag.moved){g.x=clamp(snap(pt.x-drag.dx),0,GW*CELL-GATE_W);g.y=clamp(snap(pt.y-drag.dy),0,GH*CELL-GATE_H);render()}
+  }else if(wiring){mouse=toBoard(e);render()}
+});
+addEventListener('pointerup',()=>{
+  if(!drag)return;
+  const g=byId.get(drag.id);
+  if(g&&!drag.moved&&g.type==='INPUT'){g.on^=1;g.out=g.on}        // a click (not a drag) flips a Toggle Input
+  drag=null;save();render();
+});
+svg.addEventListener('contextmenu',e=>{const ge=e.target.closest('[data-gate]');if(ge){e.preventDefault();removeGate(+ge.dataset.gate)}});
+addEventListener('keydown',e=>{
+  if(/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)&&e.key!=='Escape')return;
+  if(e.key==='Escape'){armed=null;wiring=null;say('Cancelled.');render()}
+  else if((e.key==='Delete'||e.key==='Backspace')&&selected!=null){e.preventDefault();removeGate(selected)}
+});
+
+/* ---------- persistence ---------- */
+const snapshot=()=>({version:1,tick,gates:gates.map(({id,type,x,y,on,out})=>({id,type,x,y,on,out})),wires:wires.map(({id,from,to,pin})=>({id,from,to,pin}))});
+function save(){try{localStorage.setItem(KEY,JSON.stringify(snapshot()))}catch{}}
+function load(data){
+  if(!data||!Array.isArray(data.gates)||!Array.isArray(data.wires))throw new Error('Not a GateCraft circuit file');
+  const gs=[],ids=new Set();
+  for(const g of data.gates){
+    if(DEFS[g.type]&&Number.isInteger(g.id)&&!ids.has(g.id)&&Number.isFinite(g.x)&&Number.isFinite(g.y)){
+      ids.add(g.id);gs.push({id:g.id,type:g.type,x:clamp(snap(g.x),0,GW*CELL-GATE_W),y:clamp(snap(g.y),0,GH*CELL-GATE_H),on:g.on?1:0,out:g.out?1:0});
+    }
+  }
+  const type=new Map(gs.map(g=>[g.id,g.type])),used=new Set(),ws=[];
+  for(const w of data.wires){
+    const key=w.to+':'+w.pin;
+    if(type.has(w.from)&&type.has(w.to)&&type.get(w.from)!=='LED'&&Number.isInteger(w.pin)&&w.pin>=0&&w.pin<DEFS[type.get(w.to)].in&&!used.has(key)){used.add(key);ws.push({from:w.from,to:w.to,pin:w.pin})}
+  }
+  gates=gs;nextId=1+Math.max(0,...gs.map(g=>g.id));                // new ids can never collide with imported ones
+  wires=ws.map(w=>({id:nid(),...w}));
+  tick=Number.isInteger(data.tick)?data.tick:0;selected=null;wiring=null;armed=null;drag=null;
+  reindex();save();render();
+}
+const PRESETS={
+  'SR-Latch':{g:[['S','INPUT',2,3],['R','INPUT',2,9],['N1','NOR',12,3,{out:1}],['N2','NOR',12,9],['Q','LED',24,3,{out:1}],['QN','LED',24,9]],
+              w:[['R','N1',0],['N2','N1',1],['S','N2',0],['N1','N2',1],['N1','Q',0],['N2','QN',0]]},
+  'Half Adder':{g:[['A','INPUT',2,3],['B','INPUT',2,10],['X','XOR',12,3],['D','AND',12,10],['S','LED',24,3],['C','LED',24,10]],
+                w:[['A','X',0],['B','X',1],['A','D',0],['B','D',1],['X','S',0],['D','C',0]]},
+  'Oscillator':{g:[['N','NOT',8,5],['L','LED',20,5]],w:[['N','N',0],['N','L',0]]}
+};
+function loadPreset(name){
+  const p=PRESETS[name],ids={};let i=1;
+  const gs=p.g.map(([k,type,c,r,o])=>{ids[k]=i;return{id:i++,type,x:c*CELL,y:r*CELL,on:0,out:0,...o}});
+  load({gates:gs,wires:p.w.map(([a,b,pin])=>({from:ids[a],to:ids[b],pin}))});
+  say(`Loaded preset “${name}”. ${name==='SR-Latch'?'Toggle S to set, R to reset, then press Play.':'Press Play.'}`);
+}
+
+/* ---------- wiring up the toolbar ---------- */
+document.querySelectorAll('[data-add]').forEach(b=>b.addEventListener('click',()=>{
+  armed=armed===b.dataset.add?null:b.dataset.add;wiring=null;say(armed?`Click the board to place ${armed}. Esc to stop.`:'');render();
+}));
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>loadPreset(b.dataset.preset)));
+$('delSel').addEventListener('click',()=>{if(selected!=null)removeGate(selected);else say('Select a gate first.')});
+$('play').addEventListener('click',()=>setPlaying(!playing));
+$('stepBtn').addEventListener('click',()=>{setPlaying(false);tickOnce()});
+$('speed').addEventListener('input',e=>{speed=+e.target.value;$('speedOut').textContent=speed+' ticks/s';if(playing)setPlaying(true)});
+$('resetSig').addEventListener('click',()=>{gates.forEach(g=>{g.out=g.type==='INPUT'?g.on:0});tick=0;save();render()});
+$('clearBtn').addEventListener('click',()=>{setPlaying(false);load({gates:[],wires:[]});say('Board cleared.')});
+$('exportBtn').addEventListener('click',()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}));
+  a.download='circuit.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);say('Exported circuit.json');
+});
+$('importBtn').addEventListener('click',()=>$('file').click());
+$('file').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{setPlaying(false);load(JSON.parse(await f.text()));say(`Imported ${f.name}: ${gates.length} gates, ${wires.length} wires.`)}
+  catch(err){say('Import failed: '+err.message)}
+});
+addEventListener('beforeunload',save);
+
+try{const s=localStorage.getItem(KEY);if(s)load(JSON.parse(s));else loadPreset('SR-Latch')}catch{loadPreset('SR-Latch')}
+</script>
+</body>
+</html>

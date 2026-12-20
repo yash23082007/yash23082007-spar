@@ -1,0 +1,24 @@
+{
+  "rewrites": [
+    {
+      "source": "/cadence-lock/:path*",
+      "destination": "/01-cadence-lock/:path*"
+    },
+    {
+      "source": "/pixel-replay/:path*",
+      "destination": "/02-pixel-replay/:path*"
+    },
+    {
+      "source": "/portal-tab/:path*",
+      "destination": "/03-portal-tab/:path*"
+    },
+    {
+      "source": "/logstream-50k/:path*",
+      "destination": "/04-logstream-50k/:path*"
+    },
+    {
+      "source": "/gatecraft/:path*",
+      "destination": "/05-gatecraft/:path*"
+    }
+  ]
+}

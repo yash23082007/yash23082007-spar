@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>PixelReplay — 16×16 Pixel Art Studio</title>
+<link rel="stylesheet" href="base.css">
+<style>
+#grid{display:grid;grid-template-columns:repeat(16,1fr);gap:1px;width:min(92vw,560px);aspect-ratio:1;background:#000;border:2px solid var(--line);touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;margin:0 auto}
+.cell{background:#141824}
+.cell:hover{filter:brightness(1.3)}
+body.replaying #grid{cursor:progress;outline:2px dashed var(--warn);outline-offset:4px}
+.sw{width:28px;height:28px;padding:0;border-radius:6px}
+.sw[aria-pressed=true]{outline:2px solid #fff;outline-offset:2px}
+input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);border-radius:6px;background:none}
+</style>
+</head>
+<body>
+<header><h1>🎨 PixelReplay</h1><p class="muted">Paint, undo, then watch your artwork redraw itself stroke by stroke.</p></header>
+<main>
+<section aria-label="Tools">
+  <div class="row" role="toolbar" aria-label="Drawing tools">
+    <button id="tPaint" data-lock aria-pressed="true">✏️ Brush</button>
+    <button id="tErase" data-lock aria-pressed="false">🧽 Eraser</button>
+    <button id="tFill" data-lock aria-pressed="false">🪣 Bucket</button>
+    <input id="picker" data-lock type="color" value="#ff4d6d" aria-label="Custom colour">
+    <span id="palette" class="row" role="group" aria-label="Palette"></span>
+  </div>
+</section>
+<section aria-label="Canvas"><div id="grid" role="group" aria-label="16 by 16 pixel grid"></div></section>
+<section aria-label="History and replay">
+  <div class="row">
+    <button id="undo">↶ Undo</button><button id="redo">↷ Redo</button>
+    <label>Speed <select id="speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+    <button id="replay">▶ Replay</button><button id="clear">🗑 Clear Board</button><button id="png" data-lock>⬇ PNG</button>
+    <output id="status" role="status" class="muted"></output>
+  </div>
+  <p class="muted" style="margin:10px 0 0">Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo · drag to paint</p>
+</section>
+</main>
+<script>
+'use strict';
+const N=16,TOTAL=N*N,KEY='pixelreplay.v1',BASE_MS=70,$=id=>document.getElementById(id);
+const PALETTE=['#000000','#ffffff','#ff4d6d','#ff9f1c','#ffd60a','#2ec27e','#00bbf9','#3a86ff','#8338ec','#f15bb5','#8d5524','#6c757d'];
+const grid=$('grid'),picker=$('picker');
+let pixels=Array(TOTAL).fill(null);            // current artwork: colour or null
+let undoStack=[],redoStack=[];                  // arrays of strokes: {cells:[{i,from,to}]}
+let tool='paint',color=PALETTE[2],stroke=null,strokeMap=null,lastCell=-1;
+let replaying=false,replayTimer=0,speed=1;
+
+const cells=Array.from({length:TOTAL},(_,i)=>{const d=document.createElement('div');d.className='cell';d.dataset.i=i;grid.append(d);return d});
+const paintCell=(i,c)=>{cells[i].style.background=c||''};
+const renderAll=(arr=pixels)=>arr.forEach((c,i)=>paintCell(i,c));
+const target=()=>tool==='erase'?null:color;
+
+function persist(){try{localStorage.setItem(KEY,JSON.stringify({pixels,undoStack,redoStack}))}catch{}}
+function restore(){
+  try{const s=JSON.parse(localStorage.getItem(KEY));
+    if(s&&Array.isArray(s.pixels)&&s.pixels.length===TOTAL&&Array.isArray(s.undoStack)&&Array.isArray(s.redoStack)){pixels=s.pixels;undoStack=s.undoStack;redoStack=s.redoStack}
+  }catch{}
+}
+
+/* ---- strokes: one drag (or one fill) = one undo step ---- */
+function beginStroke(){stroke={cells:[]};strokeMap=new Map();lastCell=-1}
+function setPixel(i,to){
+  const prev=pixels[i];if(prev===to)return;
+  const entry=strokeMap.get(i);
+  if(!entry){const e={i,from:prev,to};strokeMap.set(i,e);stroke.cells.push(e)} // first visit remembers the ORIGINAL colour
+  else entry.to=to;                                                          // revisit only updates the final colour
+  pixels[i]=to;paintCell(i,to);
+}
+function endStroke(){
+  if(!stroke)return;
+  stroke.cells=stroke.cells.filter(c=>c.from!==c.to);
+  if(stroke.cells.length){undoStack.push(stroke);redoStack=[]}  // new edit kills the redo branch
+  stroke=strokeMap=null;lastCell=-1;persist();updateUI();
+}
+function lineCells(a,b){ // Bresenham: no gaps when the pointer skips cells
+  const out=[];let x=a%N,y=a/N|0;const x1=b%N,y1=b/N|0,dx=Math.abs(x1-x),dy=-Math.abs(y1-y),sx=x<x1?1:-1,sy=y<y1?1:-1;let err=dx+dy;
+  for(;;){out.push(y*N+x);if(x===x1&&y===y1)break;const e2=2*err;if(e2>=dy){err+=dy;x+=sx}if(e2<=dx){err+=dx;y+=sy}}
+  return out;
+}
+function paintTo(i){(lastCell<0?[i]:lineCells(lastCell,i)).forEach(c=>setPixel(c,target()));lastCell=i}
+function floodFill(start){
+  const from=pixels[start],to=target();if(from===to)return;
+  const q=[start],seen=new Set(q);
+  while(q.length){const i=q.pop();setPixel(i,to);const x=i%N,y=i/N|0;
+    for(const[nx,ny]of[[x+1,y],[x-1,y],[x,y+1],[x,y-1]]){if(nx<0||ny<0||nx>=N||ny>=N)continue;const j=ny*N+nx;if(!seen.has(j)&&pixels[j]===from){seen.add(j);q.push(j)}}}
+}
+
+/* ---- pointer events: delegated on the grid, released anywhere ---- */
+const cellAt=e=>{const el=document.elementFromPoint(e.clientX,e.clientY);return el&&el.parentNode===grid?+el.dataset.i:-1};
+grid.addEventListener('pointerdown',e=>{
+  if(replaying||e.button!==0)return;
+  e.preventDefault();const i=cellAt(e);if(i<0)return;
+  beginStroke();
+  if(tool==='fill'){floodFill(i);endStroke()}else paintTo(i);
+});
+grid.addEventListener('pointermove',e=>{if(!stroke||replaying)return;const i=cellAt(e);if(i>=0&&i!==lastCell)paintTo(i)});
+addEventListener('pointerup',endStroke);        // listeners on window: releasing outside the grid still ends the stroke
+addEventListener('pointercancel',endStroke);
+addEventListener('blur',endStroke);
+
+/* ---- undo / redo ---- */
+function undo(){if(replaying||!undoStack.length)return;const s=undoStack.pop();s.cells.forEach(c=>{pixels[c.i]=c.from;paintCell(c.i,c.from)});redoStack.push(s);persist();updateUI()}
+function redo(){if(replaying||!redoStack.length)return;const s=redoStack.pop();s.cells.forEach(c=>{pixels[c.i]=c.to;paintCell(c.i,c.to)});undoStack.push(s);persist();updateUI()}
+addEventListener('keydown',e=>{
+  if(!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();
+  if(k==='z'&&!e.shiftKey){e.preventDefault();undo()}else if(k==='y'||(k==='z'&&e.shiftKey)){e.preventDefault();redo()}
+});
+
+/* ---- replay: reads a snapshot of undoStack (the strokes that make the visible artwork) ---- */
+function startReplay(){
+  if(replaying||!undoStack.length)return;
+  const ops=undoStack.flatMap(s=>s.cells.map(c=>({i:c.i,to:c.to,fast:s.cells.length>24}))); // chronological
+  replaying=true;renderAll(Array(TOTAL).fill(null));updateUI();   // blank the DISPLAY only; `pixels` is untouched
+  let k=0;
+  const step=()=>{
+    if(!replaying)return;
+    if(k>=ops.length){stopReplay();return}
+    const op=ops[k++];paintCell(op.i,op.to);
+    replayTimer=setTimeout(step,(BASE_MS/speed)*(op.fast?.12:1)); // `speed` is read on every step → changes apply instantly
+  };
+  step();
+}
+function stopReplay(){clearTimeout(replayTimer);if(!replaying)return;replaying=false;renderAll();updateUI()}
+$('replay').addEventListener('click',()=>replaying?stopReplay():startReplay());
+$('speed').addEventListener('change',e=>{speed=+e.target.value});
+
+/* ---- clear / export ---- */
+$('clear').addEventListener('click',()=>{stopReplay();pixels.fill(null);undoStack=[];redoStack=[];renderAll();persist();updateUI()});
+$('png').addEventListener('click',()=>{
+  const cv=document.createElement('canvas');cv.width=cv.height=N*32;const ctx=cv.getContext('2d');
+  pixels.forEach((c,i)=>{if(c){ctx.fillStyle=c;ctx.fillRect((i%N)*32,(i/N|0)*32,32,32)}});
+  const a=document.createElement('a');a.href=cv.toDataURL('image/png');a.download='pixel-art.png';a.click();
+});
+
+/* ---- tools & palette ---- */
+function setTool(t){tool=t;[['paint','tPaint'],['erase','tErase'],['fill','tFill']].forEach(([n,id])=>$(id).setAttribute('aria-pressed',String(n===t)))}
+function setColor(c){color=c;if(/^#[0-9a-f]{6}$/i.test(c))picker.value=c;if(tool==='erase')setTool('paint');document.querySelectorAll('.sw').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.c===c)))}
+PALETTE.forEach(c=>{const b=document.createElement('button');b.className='sw';b.dataset.c=c;b.dataset.lock='';b.style.background=c;b.setAttribute('aria-label','Colour '+c);b.setAttribute('aria-pressed',String(c===color));b.onclick=()=>setColor(c);$('palette').append(b)});
+$('tPaint').onclick=()=>setTool('paint');$('tErase').onclick=()=>setTool('erase');$('tFill').onclick=()=>setTool('fill');
+picker.addEventListener('input',()=>{setColor(picker.value)});
+$('undo').onclick=undo;$('redo').onclick=redo;
+
+function updateUI(){
+  $('undo').disabled=replaying||!undoStack.length;$('redo').disabled=replaying||!redoStack.length;
+  $('replay').disabled=!replaying&&!undoStack.length;$('replay').textContent=replaying?'■ Stop':'▶ Replay';
+  document.querySelectorAll('[data-lock]').forEach(b=>{b.disabled=replaying});
+  $('status').textContent=`${undoStack.length} strokes · ${redoStack.length} to redo`+(replaying?' · replaying, editing locked':'');
+  document.body.classList.toggle('replaying',replaying);
+}
+restore();renderAll();updateUI();
+</script>
+</body>
+</html>

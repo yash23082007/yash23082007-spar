@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>LogStream 50K — Zero-Jank Virtualized Terminal</title>
+<link rel="stylesheet" href="base.css">
+<style>
+[hidden]{display:none!important}
+#stats{display:flex;gap:22px;flex-wrap:wrap;padding:10px 14px}
+#stats b{color:var(--acc)}
+#wrap{position:relative}
+#vp{position:relative;overflow:auto;height:min(66vh,900px);background:#0a0c10;border:1px solid var(--line);border-radius:8px}
+#spacer{position:relative;width:100%}
+#rows{position:absolute;top:0;left:0;right:0;will-change:transform}
+.log-row{display:grid;grid-template-columns:96px 58px 84px 1fr;gap:10px;height:22px;line-height:22px;padding:0 10px;font-size:13px;white-space:nowrap;overflow:hidden}
+.log-row span{overflow:hidden;text-overflow:ellipsis}
+.log-row:hover{background:#151a24}
+.log-row.cur{background:#26304a;box-shadow:inset 3px 0 var(--acc)}
+.t{color:var(--mut)}.sv{color:#8fb4ff}
+.lv.INFO{color:#7cf0c8}.lv.WARN{color:var(--warn)}.lv.ERROR{color:var(--bad);font-weight:700}.lv.DEBUG{color:#9aa3b8}
+mark{background:#ffd60a;color:#000;border-radius:2px}
+#jump{position:absolute;right:24px;bottom:14px;background:var(--acc);color:#05110c;border-color:var(--acc);box-shadow:0 4px 14px #000a}
+#err{color:var(--bad)}
+.lvl{display:flex;gap:10px;align-items:center}
+</style>
+</head>
+<body>
+<header><h1>📜 LogStream 50K</h1><p class="muted">50,000 logs, 25 more every second, never more than 60 rows in the DOM.</p></header>
+<main>
+<section aria-label="Controls">
+  <div class="row">
+    <button id="pause" type="button" aria-pressed="false">⏸ Pause</button>
+    <span class="lvl" role="group" aria-label="Filter by level">
+      <label><input type="checkbox" data-lv="INFO" checked> INFO</label>
+      <label><input type="checkbox" data-lv="WARN" checked> WARN</label>
+      <label><input type="checkbox" data-lv="ERROR" checked> ERROR</label>
+      <label><input type="checkbox" data-lv="DEBUG" checked> DEBUG</label>
+    </span>
+    <input id="search" type="search" placeholder="Search messages…" aria-label="Search logs" style="max-width:240px">
+    <label><input id="rx" type="checkbox"> Regex</label>
+    <button id="prev" type="button">◀ Prev</button><button id="next" type="button">Next ▶</button>
+    <output id="mInfo" class="muted"></output><output id="err" role="alert"></output>
+  </div>
+</section>
+<section id="stats" aria-label="Live stats">
+  <span>Total Logs <b id="sTotal">0</b></span><span>Filtered <b id="sFil">0</b></span><span>Active DOM Nodes <b id="sDom">0</b> / 60</span>
+</section>
+<div id="wrap">
+  <div id="vp" tabindex="0" aria-label="Log viewport"><div id="spacer"><div id="rows"></div></div></div>
+  <button id="jump" type="button" hidden>⬇ Jump to Latest</button>
+</div>
+</main>
+<script src="generator.js"></script>
+<script>
+'use strict';
+const ROW=22,OVER=4,CAP=60,MAX_LOGS=300000,RATE=25,$=id=>document.getElementById(id);
+const vp=$('vp'),spacer=$('spacer'),rows=$('rows'),jump=$('jump');
+let logs=[],filtered=[],matches=[];          // filtered = indexes into logs; matches = POSITIONS inside filtered
+let levels=new Set(['INFO','WARN','ERROR','DEBUG']),q='',re=null,reHi=null,cur=-1;
+let paused=false,pinned=true,programmatic=false,queued=false;
+const pool=[];                                // fixed pool of row nodes, never grows past CAP
+
+const norm=l=>{const ts=l.ts??l.timestamp??Date.now();return{id:l.id??0,level:String(l.level||l.severity||'INFO').toUpperCase(),service:String(l.service||l.source||'app'),msg:String(l.message??l.msg??''),time:new Date(ts).toISOString().slice(11,23)}};
+const passes=l=>levels.has(l.level);
+const hit=l=>!!re&&re.test(l.msg);
+
+function rebuild(){filtered=[];for(let i=0;i<logs.length;i++)if(passes(logs[i]))filtered.push(i);rematch()}
+function rematch(){matches=[];if(re)for(let p=0;p<filtered.length;p++)if(hit(logs[filtered[p]]))matches.push(p);cur=matches.length?Math.min(cur,matches.length-1):-1}
+function ingest(batch){
+  for(const raw of batch){const l=norm(raw);logs.push(l);if(passes(l)){filtered.push(logs.length-1);if(hit(l))matches.push(filtered.length-1)}}
+  if(logs.length>MAX_LOGS)trim();
+}
+function trim(){ // bounded memory for long sessions: drop the oldest 10 %
+  const before=filtered.length;logs.splice(0,MAX_LOGS/10);rebuild();
+  if(!pinned)setScroll(vp.scrollTop-(before-filtered.length)*ROW);
+}
+
+function setScroll(top){
+  top=Math.max(0,Math.min(top,filtered.length*ROW-vp.clientHeight));
+  if(Math.abs(vp.scrollTop-top)>=1){programmatic=true;vp.scrollTop=top;requestAnimationFrame(()=>{programmatic=false})}
+}
+
+function makeRow(){const el=document.createElement('div');el.className='log-row';const mk=c=>{const s=document.createElement('span');s.className=c;el.append(s);return s};return{el,t:mk('t'),lv:mk('lv'),sv:mk('sv'),m:mk('m')}}
+function mark(node,s){ // XSS-safe highlighting: only text nodes and <mark>.textContent
+  node.textContent='';let i=0,m;reHi.lastIndex=0;
+  while((m=reHi.exec(s))){if(!m[0]){reHi.lastIndex++;continue}node.append(s.slice(i,m.index));const k=document.createElement('mark');k.textContent=m[0];node.append(k);i=m.index+m[0].length}
+  node.append(s.slice(i));
+}
+function paint(r,p){
+  const l=logs[filtered[p]];r.el.hidden=false;
+  r.t.textContent=l.time;r.lv.textContent=l.level;r.lv.className='lv '+l.level;r.sv.textContent=l.service;
+  r.el.classList.toggle('cur',cur>=0&&matches[cur]===p);
+  if(reHi)mark(r.m,l.msg);else r.m.textContent=l.msg;
+}
+
+function render(){
+  const total=filtered.length,vh=vp.clientHeight;
+  spacer.style.height=total*ROW+'px';
+  if(pinned)setScroll(total*ROW);                                   // sticky auto-scroll
+  const start=Math.max(0,Math.floor(vp.scrollTop/ROW)-OVER);
+  const want=Math.min(CAP,Math.ceil(vh/ROW)+OVER*2);                // HARD CAP, even when zoomed out
+  const end=Math.min(total,start+want);
+  while(pool.length<want){const r=makeRow();pool.push(r);rows.append(r.el)}
+  rows.style.transform=`translateY(${start*ROW}px)`;
+  for(let k=0;k<pool.length;k++){const p=start+k;if(p<end)paint(pool[k],p);else pool[k].el.hidden=true}
+  $('sTotal').textContent=logs.length;$('sFil').textContent=total;
+  $('sDom').textContent=document.querySelectorAll('.log-row').length;
+  jump.hidden=pinned;info();
+}
+const schedule=()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;render()})}};
+function info(){$('mInfo').textContent=matches.length?`${cur<0?'–':cur+1} / ${matches.length}`:(q&&!$('err').textContent?'no matches':'')}
+
+/* user vs. programmatic scrolling */
+vp.addEventListener('wheel',e=>{if(e.deltaY<0){pinned=false;jump.hidden=false}},{passive:true}); // scrolling up un-pins instantly
+vp.addEventListener('scroll',()=>{if(!programmatic)pinned=vp.scrollHeight-vp.scrollTop-vp.clientHeight<3;schedule()},{passive:true});
+jump.addEventListener('click',()=>{pinned=true;schedule()});
+new ResizeObserver(schedule).observe(vp);
+
+/* search + navigation */
+function setQuery(){
+  q=$('search').value;$('err').textContent='';re=reHi=null;
+  if(q){try{const src=$('rx').checked?q:q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');re=new RegExp(src,'i');reHi=new RegExp(src,'gi')}catch(e){$('err').textContent='Invalid regex: '+e.message;re=reHi=null}}
+  cur=-1;rematch();schedule();
+}
+let searchTimer=0;
+$('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(setQuery,120)});
+$('rx').addEventListener('change',setQuery);
+function goMatch(d){
+  if(!matches.length)return;
+  cur=(cur+d+matches.length)%matches.length;pinned=false;
+  setScroll(matches[cur]*ROW-vp.clientHeight/2+ROW/2);schedule();
+}
+$('next').onclick=()=>goMatch(1);$('prev').onclick=()=>goMatch(-1);
+$('search').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();goMatch(e.shiftKey?-1:1)}});
+
+/* level filters + pause */
+document.querySelectorAll('[data-lv]').forEach(cb=>cb.addEventListener('change',()=>{
+  levels=new Set([...document.querySelectorAll('[data-lv]')].filter(c=>c.checked).map(c=>c.dataset.lv));
+  cur=-1;rebuild();schedule();
+}));
+$('pause').addEventListener('click',()=>{paused=!paused;$('pause').textContent=paused?'▶ Resume':'⏸ Pause';$('pause').setAttribute('aria-pressed',String(paused))});
+
+/* streaming: time-based accumulator -> exactly 25 logs/s even if timers are throttled */
+let acc=0,lastT=performance.now();
+setInterval(()=>{
+  const now=performance.now();
+  if(paused){lastT=now;return}
+  acc+=(now-lastT)*RATE/1000;lastT=now;
+  const n=Math.min(Math.floor(acc),250);if(!n)return;
+  acc-=n;ingest(Array.from({length:n},()=>LogGenerator.next()));schedule();
+},40);
+
+ingest(LogGenerator.initial(50000));
+render();
+</script>
+</body>
+</html>

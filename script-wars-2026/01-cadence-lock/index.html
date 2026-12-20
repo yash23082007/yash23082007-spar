@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>CadenceLock — Keystroke Rhythm Authenticator</title>
+<link rel="stylesheet" href="base.css">
+<style>
+.dots span{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--line);margin-right:6px}
+.dots span.f{background:var(--hi)}
+.bars{display:flex;align-items:flex-end;gap:8px;overflow-x:auto;padding:8px 0;min-height:150px}
+.pair{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:36px}
+.cols{display:flex;align-items:flex-end;gap:2px;height:110px}
+.cols i{display:block;width:13px;border-radius:3px 3px 0 0;transition:height .2s,background .2s}
+.exp{background:#5b8def}.act{background:var(--mut)}.act.good{background:var(--hi)}.act.bad{background:var(--bad)}
+.pair small{font-size:.72rem;color:var(--mut)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px}
+output.verdict{display:block;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-weight:700}
+output.ok{color:var(--hi);border-color:var(--hi)}output.no{color:var(--bad);border-color:var(--bad)}
+table{width:100%;border-collapse:collapse}td,th{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left}
+</style>
+</head>
+<body>
+<header><h1>🔐 CadenceLock</h1><p class="muted">The passphrase is the lock. Your typing rhythm is the key.</p></header>
+<main>
+<section aria-labelledby="h-enroll">
+  <h2 id="h-enroll">1 · Enroll your rhythm</h2>
+  <form id="enrollForm" autocomplete="off">
+    <label for="enrollInput">Type a passphrase (e.g. “script wars 2026”) and press Enter. Repeat it 3 times.</label>
+    <input id="enrollInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40">
+    <div class="row" style="margin-top:10px">
+      <span class="dots" id="dots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <output id="enrollMsg" role="status" class="muted">No profile yet.</output>
+      <button type="button" id="wipe">Delete profile</button>
+    </div>
+  </form>
+</section>
+<section aria-labelledby="h-unlock">
+  <h2 id="h-unlock">2 · Unlock</h2>
+  <form id="verifyForm" autocomplete="off">
+    <label for="verifyInput">Type your passphrase with your usual rhythm, then press Enter.</label>
+    <input id="verifyInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" disabled>
+    <div class="row" style="margin-top:10px">
+      <label for="tol">Tolerance <output id="tolOut" for="tol">50%</output></label>
+      <input id="tol" type="range" min="20" max="100" step="5" value="50">
+      <label><input id="norm" type="checkbox"> Normalized rhythm (ignore overall speed)</label>
+    </div>
+    <output id="verdict" class="verdict muted" role="status" aria-live="polite">Enroll first to enable unlocking.</output>
+  </form>
+</section>
+<section aria-labelledby="h-bars">
+  <h2 id="h-bars">Cadence bars <span class="legend muted"><i class="exp"></i>expected<i class="act"></i>actual</span></h2>
+  <div id="bars" class="bars" role="img" aria-label="Expected versus actual timing for each pair of characters"></div>
+</section>
+<section aria-labelledby="h-hist">
+  <h2 id="h-hist">Attempt history (last 5)</h2>
+  <table><thead><tr><th>Time</th><th>Result</th><th>Rhythm match</th></tr></thead><tbody id="hist"></tbody></table>
+</section>
+</main>
+<script>
+'use strict';
+const PROFILE_KEY='cadencelock.profile.v1',HIST_KEY='cadencelock.history.v1',REPS=3,PASS_PCT=70;
+const $=id=>document.getElementById(id);
+const sum=a=>a.reduce((s,x)=>s+x,0);
+const show=c=>c===' '?'␣':(c||'');
+const store={
+  get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch{return d}},
+  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
+};
+let profile=store.get(PROFILE_KEY,null),history=store.get(HIST_KEY,[]),reps=[],phrase='';
+
+function getIntervals(ts){const d=[];for(let i=1;i<ts.length;i++)d.push(ts[i]-ts[i-1]);return d}
+
+/* One timestamp per character; `stamps` is always kept the same length as input.value. */
+function makeRecorder(input,onChange=()=>{}){
+  const rec={stamps:[],clear(silent){this.stamps=[];input.value='';if(!silent)onChange()}};
+  const end=()=>input.setSelectionRange(input.value.length,input.value.length);
+  const syncToText=()=>{                                   // the text is the source of truth
+    const n=input.value.length;
+    if(rec.stamps.length>n)rec.stamps.length=n;            // Backspace, word-delete, cut, select-all+delete
+    while(rec.stamps.length<n)rec.stamps.push(performance.now()); // IME / mobile keyboards with no usable keydown
+    end();
+  };
+  input.addEventListener('keydown',e=>{
+    if(e.key==='Enter')return;
+    if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)){e.preventDefault();return}
+    if(((e.ctrlKey||e.metaKey)&&['v','x','c','insert'].includes(e.key.toLowerCase()))||(e.shiftKey&&e.key==='Insert')){e.preventDefault();return}
+    if(e.key==='Backspace'){rec.stamps.pop();return}       // pop the matching timestamp; input event re-syncs multi-char deletes
+    if(e.key.length!==1||e.ctrlKey||e.metaKey||e.altKey)return; // Shift, Tab, F-keys... never create a timestamp
+    if(e.repeat){e.preventDefault();return}                // held key: no extra character, no extra stamp
+    rec.stamps.push(performance.now());
+  });
+  input.addEventListener('input',()=>{syncToText();onChange()});
+  for(const ev of ['paste','copy','cut','drop','dragstart','contextmenu'])input.addEventListener(ev,e=>e.preventDefault());
+  input.addEventListener('beforeinput',e=>{if(/^insertFrom(Paste|Drop)/.test(e.inputType))e.preventDefault()});
+  input.addEventListener('focus',end);
+  input.addEventListener('mouseup',end);
+  return rec;
+}
+
+function analyse(actual,expected,tolPct,normalized){
+  const n=Math.min(actual.length,expected.length),t=tolPct/100;
+  const k=normalized&&n?sum(expected.slice(0,n))/Math.max(sum(actual.slice(0,n)),1):1; // speed-normalisation factor
+  const adj=actual.slice(0,n).map(x=>x*k);
+  const parts=adj.map((x,i)=>{const r=Math.abs(x-expected[i])/Math.max(expected[i],1);return Math.exp(-(r/t)*(r/t))});
+  const pct=expected.length?100*sum(parts)/expected.length:0; // missing gaps score 0
+  return{adj,parts,pct};
+}
+
+const eIn=$('enrollInput'),vIn=$('verifyInput'),bars=$('bars'),verdict=$('verdict');
+const eRec=makeRecorder(eIn),vRec=makeRecorder(vIn,()=>drawBars());
+
+function drawBars(){
+  bars.replaceChildren();
+  if(!profile)return null;
+  const exp=profile.intervals,res=analyse(getIntervals(vRec.stamps),exp,+$('tol').value,$('norm').checked);
+  const max=Math.max(1,...exp,...res.adj);
+  exp.forEach((e,i)=>{
+    const pair=document.createElement('div');pair.className='pair';
+    const cols=document.createElement('div');cols.className='cols';
+    const eb=document.createElement('i');eb.className='exp';eb.style.height=(e/max*100)+'%';eb.title='expected '+e.toFixed(0)+' ms';cols.append(eb);
+    if(i<res.adj.length){const ab=document.createElement('i');ab.className='act '+(res.parts[i]>=.6?'good':'bad');ab.style.height=(res.adj[i]/max*100)+'%';ab.title='actual '+res.adj[i].toFixed(0)+' ms';cols.append(ab)}
+    const lab=document.createElement('small');lab.textContent=show(profile.phrase[i])+show(profile.phrase[i+1]);
+    pair.append(cols,lab);bars.append(pair);
+  });
+  return res;
+}
+
+function drawHistory(){
+  const tb=$('hist');tb.replaceChildren();
+  if(!history.length){const tr=tb.insertRow(),td=tr.insertCell();td.colSpan=3;td.className='muted';td.textContent='No attempts yet.';return}
+  for(const h of history){const tr=tb.insertRow();tr.insertCell().textContent=h.t;tr.insertCell().textContent=h.ok?'🔓 Unlocked':'🔒 Denied';tr.insertCell().textContent=h.pct.toFixed(1)+'%'}
+}
+
+function refresh(){
+  vIn.disabled=!profile;
+  $('wipe').disabled=!profile;
+  $('enrollMsg').textContent=profile?`Profile saved for “${profile.phrase}” (${profile.intervals.length} gaps).`:'No profile yet.';
+  if(!profile){verdict.className='verdict muted';verdict.textContent='Enroll first to enable unlocking.'}
+  [...$('dots').children].forEach((d,i)=>d.classList.toggle('f',i<reps.length||(!!profile&&!reps.length)));
+  drawBars();drawHistory();
+}
+
+$('enrollForm').addEventListener('submit',e=>{
+  e.preventDefault();
+  const v=eIn.value,st=eRec.stamps.slice(),msg=$('enrollMsg');
+  if(v.length<4){msg.textContent='Use at least 4 characters.';return}
+  if(st.length!==v.length){msg.textContent='Timing data out of sync — type it again.';eRec.clear();return}
+  if(!reps.length)phrase=v;
+  else if(v!==phrase){reps=[];eRec.clear();refresh();msg.textContent='Passphrase changed between repetitions — start again.';return}
+  reps.push(getIntervals(st));eRec.clear();
+  if(reps.length<REPS){refresh();msg.textContent=`Repetition ${reps.length}/${REPS} saved. Type it again.`;return}
+  const intervals=reps[0].map((_,i)=>sum(reps.map(r=>r[i]))/REPS); // per-gap average of the 3 reps
+  profile={phrase,intervals};store.set(PROFILE_KEY,profile);reps=[];refresh();
+});
+
+$('verifyForm').addEventListener('submit',e=>{
+  e.preventDefault();
+  if(!profile)return;
+  const text=vIn.value,res=drawBars(),same=text===profile.phrase;
+  const pct=same?res.pct:0,ok=same&&res.adj.length===profile.intervals.length&&pct>=PASS_PCT;
+  verdict.className='verdict '+(ok?'ok':'no');
+  verdict.textContent=ok?`🔓 Unlocked — rhythm match ${pct.toFixed(1)}%`:!same?'🔒 Denied — wrong passphrase (0.0%)':`🔒 Denied — rhythm match ${pct.toFixed(1)}% (need ${PASS_PCT}%)`;
+  history=[{t:new Date().toLocaleTimeString(),ok,pct},...history].slice(0,5);store.set(HIST_KEY,history);drawHistory();
+  vRec.clear(true); // keep the bars of the finished attempt on screen
+});
+
+$('tol').addEventListener('input',()=>{$('tolOut').textContent=$('tol').value+'%';drawBars()});
+$('norm').addEventListener('change',drawBars);
+$('wipe').addEventListener('click',()=>{profile=null;reps=[];store.set(PROFILE_KEY,null);eRec.clear(true);vRec.clear(true);refresh()});
+refresh();
+</script>
+</body>
+</html>
