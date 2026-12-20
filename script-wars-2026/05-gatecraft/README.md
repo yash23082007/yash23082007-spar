@@ -1,6 +1,8 @@
 # 05 · GateCraft (Lite) — Digital Logic Simulator
 
-Live: `<paste Vercel URL>` · Screenshots / recording: `![demo](screenshot.png)` _(add before submitting)_
+Live demo: [GateCraft](https://yash23082007-spar-script-wars-2026.vercel.app/gatecraft)
+
+![GateCraft demo](screenshot.png)
 
 Run: open `index.html` (or `npx serve .`). Vanilla HTML/CSS/JS + SVG, no dependencies.
 

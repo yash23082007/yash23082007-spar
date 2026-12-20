@@ -1,6 +1,8 @@
 # 01 · CadenceLock (Lite) — Keystroke Rhythm Authenticator
 
-Live: `<paste Vercel URL>` · Screenshots / recording: `![demo](screenshot.png)` _(add before submitting)_
+Live demo: [CadenceLock](https://yash23082007-spar-script-wars-2026.vercel.app/cadence-lock)
+
+![CadenceLock demo](screenshot.png)
 
 Run: open `index.html` (or `npx serve .`). Vanilla HTML/CSS/JS, no dependencies.
 

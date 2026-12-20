@@ -1,6 +1,8 @@
 # 03 · PortalTab (2-Window Edition) — Cross-Window Physics Handoff
 
-Live: `<paste Vercel URL>` · Screenshots / recording: `![demo](screenshot.png)` _(add before submitting)_
+Live demo: [PortalTab](https://yash23082007-spar-script-wars-2026.vercel.app/portal-tab)
+
+![PortalTab demo](screenshot.png)
 
 ## Setup
 1. Open the live URL in a browser window; a ball spawns in the first window.

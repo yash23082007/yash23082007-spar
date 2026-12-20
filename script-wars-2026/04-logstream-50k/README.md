@@ -1,6 +1,8 @@
 # 04 · LogStream 50K (Lite) — Zero-Jank Virtualized Terminal
 
-Live: `<paste Vercel URL>` · Screenshots / recording: `![demo](screenshot.png)` _(add before submitting)_
+Live demo: [LogStream 50K](https://yash23082007-spar-script-wars-2026.vercel.app/logstream-50k)
+
+![LogStream 50K demo](screenshot.png)
 
 Run: open `index.html` (or `npx serve .`). `generator.js` is a local stand-in for the starter generator (same API shape). If the organisers' generator uses different field names, `norm()` in `index.html` maps `id / ts|timestamp / level|severity / service|source / message|msg`.
 

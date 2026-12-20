@@ -26,4 +26,4 @@ Each folder has its own `index.html`, a copy of `base.css`, and a `README.md` wi
    * `https://<project>.vercel.app/gatecraft`
    
    `vercel.json` routes each clean URL to its existing numbered project folder, including requests for that project's assets. Trailing-slash URLs redirect to the clean URL. The original folder URLs remain available too.
-4. Paste the URLs into each folder's README, add a screenshot or short recording (`screenshot.png`), push again, then submit on the Script Wars site before **12:00 AM IST, 21 Dec 2026**.
+4. Submit each challenge entry through the Script Wars **Submit Solution** form with this public repository URL and its matching live demo URL before **12:00 AM IST, 21 Dec 2026**. Each project README contains its demo link and screenshot.
