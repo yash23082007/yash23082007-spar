@@ -1,4 +1,31 @@
 {
+  "redirects": [
+    {
+      "source": "/cadence-lock/",
+      "destination": "/cadence-lock",
+      "permanent": true
+    },
+    {
+      "source": "/pixel-replay/",
+      "destination": "/pixel-replay",
+      "permanent": true
+    },
+    {
+      "source": "/portal-tab/",
+      "destination": "/portal-tab",
+      "permanent": true
+    },
+    {
+      "source": "/logstream-50k/",
+      "destination": "/logstream-50k",
+      "permanent": true
+    },
+    {
+      "source": "/gatecraft/",
+      "destination": "/gatecraft",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/cadence-lock/:path*",
