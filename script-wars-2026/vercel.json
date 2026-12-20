@@ -46,6 +46,10 @@
     {
       "source": "/gatecraft/:path*",
       "destination": "/05-gatecraft/:path*"
+    },
+    {
+      "source": "/generator.js",
+      "destination": "/04-logstream-50k/generator.js"
     }
   ]
 }
